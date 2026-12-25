@@ -50,7 +50,9 @@ jobs:
   build-windows:
     name: Build Windows (Win64 Portable)
     runs-on: windows-latest
-    shell: pwsh
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
 
