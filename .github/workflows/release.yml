@@ -1,0 +1,190 @@
+name: Build & Release LightFlow Stabilizer App
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config \
+            libsdl2-dev \
+            libavformat-dev libavcodec-dev libavutil-dev libswscale-dev \
+            libopencv-dev libgl-dev libvulkan-dev
+
+      - name: Configure & Build
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_NATIVE_OPT=OFF
+          cmake --build build -j$(nproc)
+
+      - name: Package Linux Tarball
+        run: |
+          mkdir -p dist/LightFlowStabilizer-Linux-x86_64
+          cp build/LightFlowStabilizer dist/LightFlowStabilizer-Linux-x86_64/
+          cp README.md LICENSE dist/LightFlowStabilizer-Linux-x86_64/
+          chmod +x dist/LightFlowStabilizer-Linux-x86_64/LightFlowStabilizer
+          tar -C dist -czf LightFlowStabilizer-App-Linux-x86_64.tar.gz LightFlowStabilizer-Linux-x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LightFlowStabilizer-App-Linux-x86_64
+          path: LightFlowStabilizer-App-Linux-x86_64.tar.gz
+
+  build-windows:
+    name: Build Windows (Win64 Portable)
+    runs-on: windows-latest
+    shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Prebuilt OpenCV, SDL2, and FFmpeg (Win64)
+        run: |
+          New-Item -ItemType Directory -Force -Path deps | Out-Null
+
+          # 1. OpenCV 4.10.0 official Win64 build (VC16/17 x64 + opencv_world4100.dll)
+          Invoke-WebRequest -Uri "https://github.com/opencv/opencv/releases/download/4.10.0/opencv-4.10.0-windows.exe" -OutFile "deps/opencv.exe"
+          7z x deps/opencv.exe -odeps/opencv -y | Out-Null
+
+          # 2. SDL2 2.30.11 official VC dev zip
+          Invoke-WebRequest -Uri "https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-devel-2.30.11-VC.zip" -OutFile "deps/sdl2.zip"
+          Expand-Archive -Path deps/sdl2.zip -DestinationPath deps/sdl2 -Force
+
+          # 3. FFmpeg 7.1 GPL Shared Win64 (includes NVDEC/NVENC/D3D11VA/x264/x265/ProRes/DNxHR)
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-gpl-shared-7.1.zip" -OutFile "deps/ffmpeg.zip"
+          Expand-Archive -Path deps/ffmpeg.zip -DestinationPath deps/ffmpeg -Force
+
+      - name: Configure & Build (MSVC x64)
+        run: |
+          $opencvDir = (Resolve-Path "deps/opencv/opencv/build").Path
+          $sdl2Dir   = (Get-ChildItem -Directory "deps/sdl2" | Select-Object -First 1).FullName
+          $ffmpegDir = (Get-ChildItem -Directory "deps/ffmpeg" | Select-Object -First 1).FullName
+
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DOpenCV_DIR="$opencvDir" `
+            -DSDL2_ROOT="$sdl2Dir" `
+            -DFFMPEG_ROOT="$ffmpegDir"
+          cmake --build build --config Release -j
+
+      - name: Package Portable Win64 Bundle
+        run: |
+          $outDir = "dist/LightFlowStabilizer-Win64"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $opencvBin = (Resolve-Path "deps/opencv/opencv/build/x64/vc16/bin").Path
+          $sdl2Dir   = (Get-ChildItem -Directory "deps/sdl2" | Select-Object -First 1).FullName
+          $ffmpegDir = (Get-ChildItem -Directory "deps/ffmpeg" | Select-Object -First 1).FullName
+
+          Copy-Item "build/Release/LightFlowStabilizer.exe" "$outDir/"
+          Copy-Item "$opencvBin/opencv_world4100.dll" "$outDir/"
+          Copy-Item "$sdl2Dir/lib/x64/SDL2.dll" "$outDir/"
+          Copy-Item "$ffmpegDir/bin/*.dll" "$outDir/"
+          Copy-Item "README.md", "LICENSE" "$outDir/"
+
+          Compress-Archive -Path "$outDir" -DestinationPath "LightFlowStabilizer-App-Win64.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LightFlowStabilizer-App-Win64
+          path: LightFlowStabilizer-App-Win64.zip
+
+  build-macos:
+    name: Build macOS (Apple Silicon arm64)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Dependencies (Homebrew)
+        run: |
+          brew update
+          brew install cmake ninja pkg-config sdl2 ffmpeg opencv dylibbundler
+
+      - name: Configure & Build
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_NATIVE_OPT=OFF
+          cmake --build build -j$(sysctl -n hw.ncpu)
+
+      - name: Package Self-Contained macOS .app Bundle
+        run: |
+          APP="dist/LightFlow Stabilizer.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
+          cp build/LightFlowStabilizer "$APP/Contents/MacOS/LightFlowStabilizer"
+          chmod +x "$APP/Contents/MacOS/LightFlowStabilizer"
+
+          cat << 'EOF' > "$APP/Contents/Info.plist"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>LightFlow Stabilizer</string>
+            <key>CFBundleDisplayName</key>
+            <string>LightFlow Stabilizer</string>
+            <key>CFBundleIdentifier</key>
+            <string>io.github.danasanis.lightflowstabilizer.app</string>
+            <key>CFBundleVersion</key>
+            <string>1.0.0</string>
+            <key>CFBundleShortVersionString</key>
+            <string>1.0.0</string>
+            <key>CFBundleExecutable</key>
+            <string>LightFlowStabilizer</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          dylibbundler -od -b \
+            -x "$APP/Contents/MacOS/LightFlowStabilizer" \
+            -d "$APP/Contents/Frameworks/" \
+            -p "@executable_path/../Frameworks/"
+
+          codesign --force --deep --sign - "$APP"
+          cp README.md LICENSE dist/
+          (cd dist && zip -r -y ../LightFlowStabilizer-App-macOS-arm64.zip "LightFlow Stabilizer.app" README.md LICENSE)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LightFlowStabilizer-App-macOS-arm64
+          path: LightFlowStabilizer-App-macOS-arm64.zip
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [ build-linux, build-windows, build-macos ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Attach All Platform Binaries to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/LightFlowStabilizer-App-Linux-x86_64.tar.gz
+            release-assets/LightFlowStabilizer-App-Win64.zip
+            release-assets/LightFlowStabilizer-App-macOS-arm64.zip
