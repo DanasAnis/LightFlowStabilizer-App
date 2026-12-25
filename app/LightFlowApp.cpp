@@ -34,7 +34,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -549,10 +551,146 @@ int runHeadlessBench(const std::string& path, const std::string& modeArg, bool p
 }
 
 // ============================================================================
-// Background Job Coordinator (Analyze Single / Batch, Export Single / Batch)
+// Built-In 8-Mode Benchmark Suite (Hugly Order + Auto .txt Report)
 // ============================================================================
 
-enum class JobKind { None, AnalyzeSingle, AnalyzeAll, ExportSingle, ExportAll };
+struct BenchRow {
+    std::string clipFilename;
+    int clipW{0};
+    int clipH{0};
+    double clipFps{0.0};
+    std::string clipCodec;
+    int trackChoice{0};
+    std::string modeLabel;
+    int frames{0};
+    double elapsedSec{0.0};
+    double avgFps{0.0};
+    double zoomPct{0.0};
+    int trackPct{0};
+    int shots{1};
+    std::string decoderName;
+    bool ok{false};
+};
+
+std::string currentTimestampCompact() {
+    std::time_t t = std::time(nullptr);
+    std::tm tmBuf{};
+#if defined(_WIN32)
+    localtime_s(&tmBuf, &t);
+#else
+    localtime_r(&t, &tmBuf);
+#endif
+    char buf[32];
+    std::strftime(buf, sizeof(buf), "%Y-%m-%d_%H-%M-%S", &tmBuf);
+    return buf;
+}
+
+std::string osPlatformLabel() {
+#if defined(_WIN32)
+    return "Windows (x64)";
+#elif defined(__APPLE__)
+    return "macOS (Apple Silicon / Intel)";
+#else
+    return "Linux (x86_64)";
+#endif
+}
+
+std::string formatBenchmarkReportText(const std::vector<BenchRow>& rows,
+                                      const std::string& engineBadge,
+                                      bool hwDecode) {
+    std::ostringstream oss;
+    oss << "=================================================================================================\n";
+    oss << "LightFlow Stabilizer App v1.0.0 — Automated 8-Mode Performance Benchmark\n";
+    oss << "=================================================================================================\n";
+    oss << "Platform:        " << osPlatformLabel() << "\n";
+    oss << "CPU Threads:     " << std::max(1u, std::thread::hardware_concurrency()) << "\n";
+    oss << "Warp Engine:     " << engineBadge << "\n";
+    oss << "HW Video Decode: " << (hwDecode ? "Enabled (NVDEC / D3D11VA / VAAPI / VideoToolbox)" : "Disabled (CPU Multi-Thread)") << "\n";
+    oss << "Timestamp:       " << currentTimestampCompact() << "\n\n";
+
+    // Group rows by clip filename in encounter order
+    std::vector<std::string> clipOrder;
+    for (const auto& r : rows) {
+        if (std::find(clipOrder.begin(), clipOrder.end(), r.clipFilename) == clipOrder.end()) {
+            clipOrder.push_back(r.clipFilename);
+        }
+    }
+
+    for (const auto& clipName : clipOrder) {
+        std::vector<const BenchRow*> cr;
+        for (const auto& r : rows) {
+            if (r.clipFilename == clipName) cr.push_back(&r);
+        }
+        if (cr.empty()) continue;
+
+        double sumFps = 0.0;
+        int okCnt = 0;
+        for (const auto* r : cr) {
+            if (r->ok) { sumFps += r->avgFps; ++okCnt; }
+        }
+        const double meanFps = (okCnt > 0) ? (sumFps / static_cast<double>(okCnt)) : 0.0;
+
+        const BenchRow* first = cr[0];
+        oss << "Clip: " << first->clipFilename
+            << " (" << first->clipW << "x" << first->clipH
+            << " @ " << std::fixed << std::setprecision(2) << first->clipFps << " fps"
+            << ", codec=" << first->clipCodec
+            << ", decoder=" << first->decoderName << ")\n";
+        oss << "-------------------------------------------------------------------------------------------------\n";
+        oss << std::left  << std::setw(24) << "Tracking Mode"
+            << std::right << std::setw(8)  << "Frames"
+            << std::setw(10) << "Time (s)"
+            << std::setw(12) << "Speed (fps)"
+            << std::setw(10) << "% of Avg"
+            << std::setw(10) << "Zoom"
+            << std::setw(9)  << "Track"
+            << std::setw(7)  << "Shots" << "\n";
+        oss << "-------------------------------------------------------------------------------------------------\n";
+
+        for (const auto* r : cr) {
+            if (!r->ok) {
+                oss << std::left << std::setw(24) << r->modeLabel << "  FAILED\n";
+                continue;
+            }
+            const double pctAvg = (meanFps > 0.01) ? (100.0 * r->avgFps / meanFps) : 100.0;
+            oss << std::left  << std::setw(24) << r->modeLabel
+                << std::right << std::setw(8)  << r->frames
+                << std::setw(10) << std::fixed << std::setprecision(2) << r->elapsedSec
+                << std::setw(12) << std::fixed << std::setprecision(1) << r->avgFps
+                << std::setw(9)  << std::fixed << std::setprecision(0) << pctAvg << "%"
+                << std::setw(8)  << std::fixed << std::setprecision(1) << ("+" + ([&]{ std::ostringstream z; z << std::fixed << std::setprecision(1) << r->zoomPct; return z.str(); })()) << "%"
+                << std::setw(8)  << r->trackPct << "%"
+                << std::setw(7)  << r->shots << "\n";
+        }
+        oss << "-------------------------------------------------------------------------------------------------\n";
+        oss << std::left << std::setw(42) << "AVERAGE (8 Modes)"
+            << std::right << std::setw(12) << std::fixed << std::setprecision(1) << meanFps << " fps\n\n";
+
+        // Compact Hugly-style horizontal summary (easy copy-paste into spreadsheets / forums)
+        oss << "Compact Summary (fps):  | 1/1 | 1/2 | 1/4 | 1/8 | High | Std | Fast | Faster | Avg |\n";
+        oss << "                        |";
+        const int huglyOrder[8] = {4, 5, 6, 7, 1, 0, 2, 3};
+        for (int ch : huglyOrder) {
+            const BenchRow* found = nullptr;
+            for (const auto* r : cr) {
+                if (r->trackChoice == ch && r->ok) { found = r; break; }
+            }
+            if (found) {
+                oss << " " << std::fixed << std::setprecision(0) << found->avgFps << " |";
+            } else {
+                oss << " - |";
+            }
+        }
+        oss << " " << std::fixed << std::setprecision(1) << meanFps << " |\n\n";
+    }
+    return oss.str();
+}
+
+// ============================================================================
+// Background Job Coordinator (Analyze Single / Batch, Export Single / Batch, Benchmark)
+// ============================================================================
+
+enum class JobKind { None, AnalyzeSingle, AnalyzeAll, ExportSingle, ExportAll, Benchmark };
 
 struct WorkerState {
     std::mutex mtx;
@@ -578,6 +716,12 @@ struct WorkerState {
     };
     std::vector<FinishedAnalysis> doneAnalyses;
     std::vector<FinishedExport> doneExports;
+
+    // Live benchmark results (protected by mtx)
+    std::vector<BenchRow> benchRows;
+    std::string benchSavedPath;
+    std::string benchReportText;
+    bool benchFinished{false};
 
     void joinIfFinished() {
         if (!running.load() && workerThread.joinable()) {
@@ -703,6 +847,9 @@ int main(int argc, char** argv) {
     int previewTexH = 0;
 
     WorkerState worker;
+    bool showBenchModal = false;
+    bool openBenchModalNext = false;
+    int benchScope = 0; // 0 = Active Clip, 1 = All Clips in Media Pool
     std::string toastMessage;
     auto toastUntil = std::chrono::steady_clock::now();
 
@@ -986,6 +1133,142 @@ int main(int argc, char** argv) {
         });
     };
 
+    // Start automated 8-mode Hugly Benchmark across 1 or all clips, auto-saving .txt report
+    auto launchBenchmarkJob = [&](std::vector<int> clipIndices) {
+        if (worker.running.load() || clipIndices.empty()) return;
+        worker.joinIfFinished();
+
+        struct BenchClipSpec {
+            std::string path;
+            std::string filename;
+            int w{0}, h{0};
+            double fps{0.0};
+            std::string codec;
+        };
+        std::vector<BenchClipSpec> specs;
+        for (int idx : clipIndices) {
+            if (idx < 0 || idx >= static_cast<int>(mediaPool.size())) continue;
+            const auto& inf = mediaPool[static_cast<size_t>(idx)]->info;
+            specs.push_back({inf.path, inf.filename, inf.width, inf.height, inf.fps, inf.codecName});
+        }
+        if (specs.empty()) return;
+
+        // Determine auto-save output folder (Export Folder if chosen, else first clip's parent folder)
+        fs::path outDir = exportOutputDir.empty()
+            ? fs::path(specs[0].path).parent_path()
+            : fs::path(exportOutputDir);
+        const std::string outTxtPath = (outDir / ("LightFlow_Benchmark_" + currentTimestampCompact() + ".txt")).string();
+
+        worker.cancel.store(false);
+        worker.running.store(true);
+        {
+            std::lock_guard<std::mutex> lk(worker.mtx);
+            worker.kind = JobKind::Benchmark;
+            worker.batchDone = 0;
+            worker.batchTotal = static_cast<int>(specs.size()) * 8;
+            worker.progressFrac = 0.0f;
+            worker.headline = "Running 8-Mode Benchmark...";
+            worker.detail = "";
+            worker.benchRows.clear();
+            worker.benchSavedPath.clear();
+            worker.benchReportText.clear();
+            worker.benchFinished = false;
+        }
+
+        const bool hwDec = preferHwDecode;
+        const std::string engBadge = engineBadge;
+        worker.workerThread = std::thread([&, specs = std::move(specs), hwDec, engBadge, outTxtPath]() {
+            const int huglyOrder[8] = {4, 5, 6, 7, 1, 0, 2, 3};
+            int stepDone = 0;
+            const int totalSteps = static_cast<int>(specs.size()) * 8;
+
+            for (const auto& spc : specs) {
+                if (worker.cancel.load()) break;
+                for (int ch : huglyOrder) {
+                    if (worker.cancel.load()) break;
+                    const std::string mLabel = lfstudio::trackChoiceLabel(ch);
+                    {
+                        std::lock_guard<std::mutex> lk(worker.mtx);
+                        worker.batchDone = stepDone;
+                        worker.batchTotal = totalSteps;
+                        worker.headline = spc.filename + "  |  " + mLabel;
+                        worker.progressFrac = 0.0f;
+                        worker.detail = "";
+                    }
+                    auto cfg = lfstudio::makeAnalysisConfig(ch);
+                    auto out = lfstudio::analyzeVideoClip(
+                        spc.path, cfg, hwDec, worker.cancel,
+                        [&](const lfstudio::AnalysisProgress& p) {
+                            std::lock_guard<std::mutex> lk(worker.mtx);
+                            worker.progressFrac = (p.totalFrames > 0)
+                                ? std::clamp(static_cast<float>(p.currentFrame) / static_cast<float>(p.totalFrames), 0.0f, 1.0f)
+                                : 0.0f;
+                            std::ostringstream oss;
+                            oss << "Frame " << p.currentFrame << " / " << p.totalFrames
+                                << "  |  " << std::fixed << std::setprecision(0) << p.fps << " fps"
+                                << "  |  " << p.decoderName;
+                            worker.detail = oss.str();
+                        });
+
+                    if (out.cancelled) break;
+
+                    BenchRow row;
+                    row.clipFilename = spc.filename;
+                    row.clipW        = spc.w;
+                    row.clipH        = spc.h;
+                    row.clipFps      = spc.fps;
+                    row.clipCodec    = spc.codec;
+                    row.trackChoice  = ch;
+                    row.modeLabel    = mLabel;
+                    row.frames       = out.analyzedFrames;
+                    row.elapsedSec   = out.elapsedSec;
+                    row.avgFps       = out.avgFps;
+                    row.decoderName  = out.decoderName;
+                    row.ok           = out.ok;
+
+                    if (out.ok) {
+                        lfstab::SolveSettings ss;
+                        ss.mode = lfstab::StabilizeMode::Similarity;
+                        ss.aspectRatio = out.blob.aspectRatio;
+                        auto solved = lfstab::PathSolver::solve(out.blob.steps, ss);
+                        row.zoomPct  = std::max(0.0, (solved.maxAppliedZoom - 1.0) * 100.0);
+                        row.trackPct = static_cast<int>(std::round(solved.avgInlierRatio * 100.0));
+                        row.shots    = std::max(1, solved.segmentCount);
+                    }
+
+                    ++stepDone;
+                    {
+                        std::lock_guard<std::mutex> lk(worker.mtx);
+                        worker.benchRows.push_back(std::move(row));
+                        worker.batchDone = stepDone;
+                    }
+                }
+            }
+
+            // Format & auto-save .txt report when at least 1 row finished
+            std::vector<BenchRow> snapshot;
+            {
+                std::lock_guard<std::mutex> lk(worker.mtx);
+                snapshot = worker.benchRows;
+            }
+            if (!snapshot.empty()) {
+                std::string txt = formatBenchmarkReportText(snapshot, engBadge, hwDec);
+                std::string savedAt;
+                std::ofstream ofs(outTxtPath, std::ios::out | std::ios::trunc);
+                if (ofs.is_open()) {
+                    ofs << txt;
+                    ofs.close();
+                    savedAt = outTxtPath;
+                }
+                std::lock_guard<std::mutex> lk(worker.mtx);
+                worker.benchReportText = std::move(txt);
+                worker.benchSavedPath  = std::move(savedAt);
+                worker.benchFinished   = true;
+            }
+            worker.running.store(false);
+        });
+    };
+
     // Load any clips passed on the command line
     for (int i = 1; i < argc; ++i) {
         if (argv[i][0] != '-') {
@@ -1197,6 +1480,14 @@ int main(int argc, char** argv) {
                     if (mediaPool[static_cast<size_t>(i)]->hasAnalysis) ready.push_back(i);
                 }
                 launchExportJobs(std::move(ready), JobKind::ExportAll);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Benchmark")) {
+                openBenchModalNext = true;
+                showBenchModal = true;
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Run automated 8-mode performance benchmark (Hugly test)\nand auto-save a text report.");
             }
             ImGui::EndDisabled();
 
@@ -1826,6 +2117,154 @@ int main(int argc, char** argv) {
                 ImGui::TextDisabled("Shortcuts:  [Space] Play/Pause   [,] [.] Step Frame   [B] Bypass   |   Drag & drop multiple clips to batch process");
             }
             ImGui::EndChild();
+        }
+
+        // ====================================================================
+        // AUTOMATED 8-MODE BENCHMARK MODAL (HUGLY TEST + .TXT REPORT)
+        // ====================================================================
+        if (openBenchModalNext) {
+            ImGui::OpenPopup("Automated Performance Benchmark");
+            openBenchModalNext = false;
+        }
+        ImGui::SetNextWindowSize(ImVec2(760.0f * currentUiScale, 490.0f * currentUiScale), ImGuiCond_Appearing);
+        if (ImGui::BeginPopupModal("Automated Performance Benchmark", &showBenchModal, ImGuiWindowFlags_NoCollapse)) {
+            const bool benchRunning = worker.running.load() && worker.kind == JobKind::Benchmark;
+
+            ImGui::TextWrapped("Runs all 8 Tracking modes in standard benchmark order (Original, 1/2, 1/4, 1/8, High 1280, Standard 960, Fast 640, Faster 1/2 rate) and automatically saves a formatted .txt performance report.");
+            ImGui::Spacing();
+
+            ImGui::BeginDisabled(benchRunning || busy);
+            ImGui::RadioButton("Selected Clip", &benchScope, 0);
+            ImGui::SameLine();
+            ImGui::RadioButton("All Clips in Media Pool", &benchScope, 1);
+            ImGui::SameLine(0.0f, 18.0f * currentUiScale);
+
+            const bool canStart = !mediaPool.empty() && (benchScope == 1 || selectedClip >= 0);
+            ImGui::BeginDisabled(!canStart);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.82f, 0.22f, 0.24f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.92f, 0.29f, 0.31f, 1.0f));
+            if (ImGui::Button("Run 8-Mode Benchmark")) {
+                std::vector<int> targets;
+                if (benchScope == 0 && selectedClip >= 0) {
+                    targets.push_back(selectedClip);
+                } else {
+                    for (int i = 0; i < static_cast<int>(mediaPool.size()); ++i) targets.push_back(i);
+                }
+                launchBenchmarkJob(std::move(targets));
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+
+            if (benchRunning) {
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel")) {
+                    worker.cancel.store(true);
+                }
+            }
+
+            // Snapshot benchmark state safely
+            std::vector<BenchRow> rowsSnap;
+            std::string bHead, bDet, bSaved, bReport;
+            float bFrac = 0.0f;
+            int bDone = 0, bTotal = 0;
+            bool bFin = false;
+            {
+                std::lock_guard<std::mutex> lk(worker.mtx);
+                rowsSnap = worker.benchRows;
+                bHead    = worker.headline;
+                bDet     = worker.detail;
+                bFrac    = worker.progressFrac;
+                bDone    = worker.batchDone;
+                bTotal   = worker.batchTotal;
+                bSaved   = worker.benchSavedPath;
+                bReport  = worker.benchReportText;
+                bFin     = worker.benchFinished;
+            }
+
+            if (benchRunning) {
+                ImGui::Spacing();
+                ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.35f, 1.0f),
+                                   "Pass %d / %d  |  %s", std::min(bDone + 1, std::max(1, bTotal)), bTotal, bHead.c_str());
+                const float overallFrac = (bTotal > 0) ? ((static_cast<float>(bDone) + bFrac) / static_cast<float>(bTotal)) : bFrac;
+                ImGui::ProgressBar(overallFrac, ImVec2(-1, 18.0f * currentUiScale));
+                if (!bDet.empty()) ImGui::TextDisabled("%s", bDet.c_str());
+            }
+
+            ImGui::Spacing();
+            ImGui::Separator();
+
+            // Live Results Table
+            const float tableH = std::max(150.0f, ImGui::GetContentRegionAvail().y - 68.0f * currentUiScale);
+            if (ImGui::BeginTable("##BenchResults", 7,
+                ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
+                ImVec2(0, tableH))) {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                ImGui::TableSetupColumn("Clip",     ImGuiTableColumnFlags_WidthStretch, 1.3f);
+                ImGui::TableSetupColumn("Tracking", ImGuiTableColumnFlags_WidthStretch, 1.1f);
+                ImGui::TableSetupColumn("Frames",   ImGuiTableColumnFlags_WidthFixed, 62.0f * currentUiScale);
+                ImGui::TableSetupColumn("Time (s)", ImGuiTableColumnFlags_WidthFixed, 68.0f * currentUiScale);
+                ImGui::TableSetupColumn("Speed",    ImGuiTableColumnFlags_WidthFixed, 86.0f * currentUiScale);
+                ImGui::TableSetupColumn("Zoom",     ImGuiTableColumnFlags_WidthFixed, 66.0f * currentUiScale);
+                ImGui::TableSetupColumn("Track",    ImGuiTableColumnFlags_WidthFixed, 58.0f * currentUiScale);
+                ImGui::TableHeadersRow();
+
+                for (const auto& r : rowsSnap) {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn(); ImGui::TextUnformatted(r.clipFilename.c_str());
+                    ImGui::TableNextColumn(); ImGui::TextUnformatted(r.modeLabel.c_str());
+                    if (r.ok) {
+                        ImGui::TableNextColumn(); ImGui::Text("%d", r.frames);
+                        ImGui::TableNextColumn(); ImGui::Text("%.2f", r.elapsedSec);
+                        ImGui::TableNextColumn(); ImGui::TextColored(ImVec4(0.28f, 0.88f, 0.60f, 1.0f), "%.1f fps", r.avgFps);
+                        ImGui::TableNextColumn(); ImGui::Text("+%.1f%%", r.zoomPct);
+                        ImGui::TableNextColumn(); ImGui::Text("%d%%", r.trackPct);
+                    } else {
+                        ImGui::TableNextColumn(); ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.35f, 1.0f), "FAILED");
+                    }
+                }
+                ImGui::EndTable();
+            }
+
+            // Saved Report Footer & Clipboard Copy
+            ImGui::Spacing();
+            if (bFin && !bSaved.empty()) {
+                ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.62f, 1.0f), "Saved report: %s", bSaved.c_str());
+            } else if (!benchRunning && rowsSnap.empty()) {
+                ImGui::TextDisabled("Report will auto-save as LightFlow_Benchmark_<timestamp>.txt in the clip/export folder.");
+            }
+
+            ImGui::BeginDisabled(bReport.empty());
+            if (ImGui::Button("Copy Report to Clipboard")) {
+                ImGui::SetClipboardText(bReport.c_str());
+                setToast("Copied benchmark table to clipboard.");
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Save Report to Folder...")) {
+                std::string dir = chooseFolderDialog(exportOutputDir);
+                if (!dir.empty()) {
+                    std::string p = (fs::path(dir) / ("LightFlow_Benchmark_" + currentTimestampCompact() + ".txt")).string();
+                    std::ofstream ofs(p, std::ios::out | std::ios::trunc);
+                    if (ofs.is_open()) {
+                        ofs << bReport;
+                        ofs.close();
+                        std::lock_guard<std::mutex> lk(worker.mtx);
+                        worker.benchSavedPath = p;
+                        setToast("Saved benchmark report: " + fs::path(p).filename().string());
+                    }
+                }
+            }
+            ImGui::EndDisabled();
+
+            ImGui::SameLine();
+            ImGui::BeginDisabled(benchRunning);
+            if (ImGui::Button("Close")) {
+                showBenchModal = false;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndDisabled();
+
+            ImGui::EndPopup();
         }
 
         ImGui::End();

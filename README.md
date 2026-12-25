@@ -15,6 +15,7 @@ A fast, open-source, cross-platform desktop optical-flow video stabilizer powere
   - **Camera Lock**, **Auto-Zoom (Fixed Clip / Dynamic / Off)**, **Rolling Shutter Dewarp**, and **False-Cut-Safe Scene Detection**.
   - **GPU / SIMD Warping:** Persistent CUDA GPU worker, Vulkan Compute GPU, and runtime-dispatched AVX2+FMA CPU with **Lanczos-4**, **Bicubic**, and **Bilinear** resampling.
 - **Media Pool & Batch Workflow:** Drag-and-drop multiple clips, tweak per-clip settings, **`Apply Settings to All`**, **`Stabilize All`**, and **`Export All`**.
+- **Built-In 8-Mode Benchmark Suite:** Click **`Benchmark`** in the top bar to automatically test all 8 Tracking modes (`Original`, `1/2`, `1/4`, `1/8`, `High`, `Standard`, `Fast`, `Faster`) on one or all clips, displaying live fps results and auto-saving a formatted `LightFlow_Benchmark_<timestamp>.txt` report (with 1-click clipboard copy).
 - **Interactive Motion Path Graph & Visual Guides:**
   - Live **Original vs. Stabilized** trajectory plot with scene-cut markers and click-to-scrub.
   - Real-time **Split Wipe**, **Bypass (`B`)**, and optional **Motion Guide** (Shark / Minimal) & **Diagnostics HUD**.
