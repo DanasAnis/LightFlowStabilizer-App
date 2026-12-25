@@ -78,7 +78,7 @@ jobs:
           $sdl2Dir   = (Get-ChildItem -Directory "deps/sdl2" | Select-Object -First 1).FullName
           $ffmpegDir = (Get-ChildItem -Directory "deps/ffmpeg" | Select-Object -First 1).FullName
 
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+          cmake -S . -B build -A x64 `
             -DCMAKE_BUILD_TYPE=Release `
             -DOpenCV_DIR="$opencvDir" `
             -DSDL2_ROOT="$sdl2Dir" `
@@ -109,7 +109,7 @@ jobs:
 
   build-macos:
     name: Build macOS (Apple Silicon arm64)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
