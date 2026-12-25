@@ -47,6 +47,13 @@ jobs:
           name: LightFlowStabilizer-App-Linux-x86_64
           path: LightFlowStabilizer-App-Linux-x86_64.tar.gz
 
+      - name: Attach Linux Tarball to Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: LightFlowStabilizer-App-Linux-x86_64.tar.gz
+
   build-windows:
     name: Build Windows (Win64 Portable)
     runs-on: windows-latest
@@ -74,7 +81,7 @@ jobs:
 
       - name: Configure & Build (MSVC x64)
         run: |
-          $opencvDir = (Resolve-Path "deps/opencv/opencv/build").Path
+          $opencvDir = (Resolve-Path "deps/opencv/opencv/build/x64/vc16/lib").Path
           $sdl2Dir   = (Get-ChildItem -Directory "deps/sdl2" | Select-Object -First 1).FullName
           $ffmpegDir = (Get-ChildItem -Directory "deps/ffmpeg" | Select-Object -First 1).FullName
 
@@ -83,7 +90,9 @@ jobs:
             -DOpenCV_DIR="$opencvDir" `
             -DSDL2_ROOT="$sdl2Dir" `
             -DFFMPEG_ROOT="$ffmpegDir"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --config Release -j
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Portable Win64 Bundle
         run: |
@@ -106,6 +115,13 @@ jobs:
         with:
           name: LightFlowStabilizer-App-Win64
           path: LightFlowStabilizer-App-Win64.zip
+
+      - name: Attach Win64 Zip to Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: LightFlowStabilizer-App-Win64.zip
 
   build-macos:
     name: Build macOS (Apple Silicon arm64)
@@ -171,22 +187,9 @@ jobs:
           name: LightFlowStabilizer-App-macOS-arm64
           path: LightFlowStabilizer-App-macOS-arm64.zip
 
-  publish-release:
-    name: Publish GitHub Release
-    needs: [ build-linux, build-windows, build-macos ]
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-
-      - name: Attach All Platform Binaries to Release
+      - name: Attach macOS Zip to Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: |
-            release-assets/LightFlowStabilizer-App-Linux-x86_64.tar.gz
-            release-assets/LightFlowStabilizer-App-Win64.zip
-            release-assets/LightFlowStabilizer-App-macOS-arm64.zip
+          files: LightFlowStabilizer-App-macOS-arm64.zip
