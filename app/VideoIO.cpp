@@ -359,34 +359,26 @@ bool avFrameToRgba(AVFrame* srcFrame, AVFrame* swTmpFrame,
 
 lfstab::AnalysisConfig makeAnalysisConfig(int trackChoice) {
     lfstab::AnalysisConfig cfg;
-    const int c = std::clamp(trackChoice, 0, 7);
+    const int c = std::clamp(trackChoice, 0, 2);
     cfg.trackChoice = static_cast<uint8_t>(c);
+    cfg.proxyWidth  = 0;
+    cfg.frameStep   = 1;
     switch (c) {
-        case 0: cfg.proxyWidth = 960;  cfg.proxyDivisor = 0; cfg.frameStep = 1; break;
-        case 1: cfg.proxyWidth = 1280; cfg.proxyDivisor = 0; cfg.frameStep = 1; break;
-        case 2: cfg.proxyWidth = 640;  cfg.proxyDivisor = 0; cfg.frameStep = 1; break;
-        case 3: cfg.proxyWidth = 640;  cfg.proxyDivisor = 0; cfg.frameStep = 2; break;
-        case 4: cfg.proxyWidth = 0;    cfg.proxyDivisor = 1; cfg.frameStep = 1; break;
-        case 5: cfg.proxyWidth = 0;    cfg.proxyDivisor = 2; cfg.frameStep = 1; break;
-        case 6: cfg.proxyWidth = 0;    cfg.proxyDivisor = 4; cfg.frameStep = 1; break;
-        case 7: cfg.proxyWidth = 0;    cfg.proxyDivisor = 8; cfg.frameStep = 1; break;
-        default: cfg.proxyWidth = 960; cfg.proxyDivisor = 0; cfg.frameStep = 1; break;
+        case 0: cfg.proxyDivisor = 1; break; // 1/1 size
+        case 1: cfg.proxyDivisor = 2; break; // 1/2 size (default)
+        case 2: cfg.proxyDivisor = 4; break; // 1/4 size
+        default: cfg.proxyDivisor = 2; break;
     }
     return cfg;
 }
 
 const char* trackChoiceLabel(int trackChoice) {
-    static const char* kLabels[8] = {
-        "Standard (960)",
-        "High (1280)",
-        "Fast (640)",
-        "Faster (640 1/2 rate)",
-        "Original size",
+    static const char* kLabels[3] = {
+        "1/1 size",
         "1/2 size",
-        "1/4 size",
-        "1/8 size"
+        "1/4 size"
     };
-    return kLabels[std::clamp(trackChoice, 0, 7)];
+    return kLabels[std::clamp(trackChoice, 0, 2)];
 }
 
 std::string formatStatusLine(const lfstab::SolvedTrajectory& solved, int trackChoice) {

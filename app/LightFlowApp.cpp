@@ -58,7 +58,7 @@ namespace {
 // ============================================================================
 
 struct ClipParams {
-    int trackChoice{0};       // 0..7 (default Standard 960)
+    int trackChoice{1};       // 0=1/1 size, 1=1/2 size (default), 2=1/4 size
     int mode{1};              // 0=Perspective, 1=Similarity (default), 2=Translation, 3=Translation+Horizon
     bool cameraLock{false};
     int zoomMode{0};          // 0=AutoFixed, 1=AutoDynamic, 2=Off
@@ -515,9 +515,9 @@ int runHeadlessBench(const std::string& path, const std::string& modeArg, bool p
 
     std::vector<int> choices;
     if (modeArg == "all") {
-        choices = {4, 5, 6, 7, 1, 0, 2, 3}; // Same order as Hugly's table!
+        choices = {0, 1, 2}; // 1/1 size, 1/2 size, 1/4 size
     } else {
-        choices.push_back(std::clamp(std::atoi(modeArg.c_str()), 0, 7));
+        choices.push_back(std::clamp(std::atoi(modeArg.c_str()), 0, 2));
     }
 
     std::cout << std::left << std::setw(24) << "Tracking Mode"
@@ -603,7 +603,7 @@ std::string formatBenchmarkReportText(const std::vector<BenchRow>& rows,
                                       bool hwDecode) {
     std::ostringstream oss;
     oss << "=================================================================================================\n";
-    oss << "LightFlow Stabilizer App v1.0.0 — Automated 8-Mode Performance Benchmark\n";
+    oss << "LightFlow Stabilizer App v1.0.1 — Automated Performance Benchmark (1/1, 1/2, 1/4 size)\n";
     oss << "=================================================================================================\n";
     oss << "Platform:        " << osPlatformLabel() << "\n";
     oss << "CPU Threads:     " << std::max(1u, std::thread::hardware_concurrency()) << "\n";
@@ -666,14 +666,14 @@ std::string formatBenchmarkReportText(const std::vector<BenchRow>& rows,
                 << std::setw(7)  << r->shots << "\n";
         }
         oss << "-------------------------------------------------------------------------------------------------\n";
-        oss << std::left << std::setw(42) << "AVERAGE (8 Modes)"
+        oss << std::left << std::setw(42) << "AVERAGE (3 Modes)"
             << std::right << std::setw(12) << std::fixed << std::setprecision(1) << meanFps << " fps\n\n";
 
-        // Compact Hugly-style horizontal summary (easy copy-paste into spreadsheets / forums)
-        oss << "Compact Summary (fps):  | 1/1 | 1/2 | 1/4 | 1/8 | High | Std | Fast | Faster | Avg |\n";
+        // Compact horizontal summary (easy copy-paste into spreadsheets / forums)
+        oss << "Compact Summary (fps):  | 1/1 | 1/2 | 1/4 | Avg |\n";
         oss << "                        |";
-        const int huglyOrder[8] = {4, 5, 6, 7, 1, 0, 2, 3};
-        for (int ch : huglyOrder) {
+        const int benchOrder[3] = {0, 1, 2};
+        for (int ch : benchOrder) {
             const BenchRow* found = nullptr;
             for (const auto* r : cr) {
                 if (r->trackChoice == ch && r->ok) { found = r; break; }
@@ -1168,9 +1168,9 @@ int main(int argc, char** argv) {
             std::lock_guard<std::mutex> lk(worker.mtx);
             worker.kind = JobKind::Benchmark;
             worker.batchDone = 0;
-            worker.batchTotal = static_cast<int>(specs.size()) * 8;
+            worker.batchTotal = static_cast<int>(specs.size()) * 3;
             worker.progressFrac = 0.0f;
-            worker.headline = "Running 8-Mode Benchmark...";
+            worker.headline = "Running Benchmark...";
             worker.detail = "";
             worker.benchRows.clear();
             worker.benchSavedPath.clear();
@@ -1181,13 +1181,13 @@ int main(int argc, char** argv) {
         const bool hwDec = preferHwDecode;
         const std::string engBadge = engineBadge;
         worker.workerThread = std::thread([&, specs = std::move(specs), hwDec, engBadge, outTxtPath]() {
-            const int huglyOrder[8] = {4, 5, 6, 7, 1, 0, 2, 3};
+            const int benchOrder[3] = {0, 1, 2};
             int stepDone = 0;
-            const int totalSteps = static_cast<int>(specs.size()) * 8;
+            const int totalSteps = static_cast<int>(specs.size()) * 3;
 
             for (const auto& spc : specs) {
                 if (worker.cancel.load()) break;
-                for (int ch : huglyOrder) {
+                for (int ch : benchOrder) {
                     if (worker.cancel.load()) break;
                     const std::string mLabel = lfstudio::trackChoiceLabel(ch);
                     {
@@ -1453,7 +1453,7 @@ int main(int argc, char** argv) {
             ImGui::SameLine(0.0f, 4.0f * currentUiScale);
             ImGui::TextColored(ImVec4(0.86f, 0.89f, 0.94f, 1.0f), "STABILIZER");
             ImGui::SameLine();
-            ImGui::TextDisabled("App v1.0.0");
+            ImGui::TextDisabled("App v1.0.1");
 
             ImGui::SameLine(0.0f, 16.0f * currentUiScale);
             ImGui::BeginDisabled(busy);
@@ -1490,7 +1490,7 @@ int main(int argc, char** argv) {
                 showBenchModal = true;
             }
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Run automated 8-mode performance benchmark (Hugly test)\nand auto-save a text report.");
+                ImGui::SetTooltip("Run automated benchmark (1/1, 1/2, 1/4 size)\nand auto-save a text performance report.");
             }
             ImGui::EndDisabled();
 
@@ -1922,27 +1922,10 @@ int main(int argc, char** argv) {
                 bool solveChanged = false;
                 bool renderChanged = false;
 
-                // ---- ANALYSIS SECTION ----
+                // ---- ANALYSIS SECTION (Compact Header matching OFX plugin) ----
                 ImGui::TextColored(ImVec4(0.75f, 0.80f, 0.88f, 1.0f), "ANALYSIS");
                 ImGui::Separator();
 
-                const char* trackItems[8] = {
-                    "Standard (960)",
-                    "High (1280)",
-                    "Fast (640)",
-                    "Faster (640 1/2 rate)",
-                    "Original size",
-                    "1/2 size",
-                    "1/4 size",
-                    "1/8 size"
-                };
-                ImGui::SetNextItemWidth(-1);
-                ImGui::Combo("##Tracking", &p.trackChoice, trackItems, 8);
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Tracking resolution used during STABILIZE.\nLower = faster analysis; Higher = finer detail on 4K footage.");
-                }
-
-                ImGui::Spacing();
                 if (busy) {
                     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.65f, 0.20f, 0.22f, 1.0f));
                     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.78f, 0.24f, 0.26f, 1.0f));
@@ -2034,6 +2017,12 @@ int main(int argc, char** argv) {
                 // ---- ADVANCED SETTINGS (collapsed) ----
                 ImGui::Spacing();
                 if (ImGui::CollapsingHeader("Advanced Settings")) {
+                    const char* trackItems[3] = { "1/1 size", "1/2 size", "1/4 size" };
+                    ImGui::Combo("Tracking", &p.trackChoice, trackItems, 3);
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("Analysis tracking resolution relative to source size\n(takes effect on next STABILIZE click; output is always full resolution).");
+                    }
+
                     const char* solverItems[] = { "Cinematic L1", "Zero-Phase Gaussian" };
                     if (ImGui::Combo("Path Solver", &p.solver, solverItems, 2)) solveChanged = true;
 
@@ -2133,7 +2122,7 @@ int main(int argc, char** argv) {
         if (ImGui::BeginPopupModal("Automated Performance Benchmark", &showBenchModal, ImGuiWindowFlags_NoCollapse)) {
             const bool benchRunning = worker.running.load() && worker.kind == JobKind::Benchmark;
 
-            ImGui::TextWrapped("Runs all 8 Tracking modes in standard benchmark order (Original, 1/2, 1/4, 1/8, High 1280, Standard 960, Fast 640, Faster 1/2 rate) and automatically saves a formatted .txt performance report.");
+            ImGui::TextWrapped("Runs all 3 relative Tracking sizes (1/1 size, 1/2 size, 1/4 size) and automatically saves a formatted .txt performance report.");
             ImGui::Spacing();
 
             ImGui::BeginDisabled(benchRunning || busy);
@@ -2146,7 +2135,7 @@ int main(int argc, char** argv) {
             ImGui::BeginDisabled(!canStart);
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.82f, 0.22f, 0.24f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.92f, 0.29f, 0.31f, 1.0f));
-            if (ImGui::Button("Run 8-Mode Benchmark")) {
+            if (ImGui::Button("Run Benchmark")) {
                 std::vector<int> targets;
                 if (benchScope == 0 && selectedClip >= 0) {
                     targets.push_back(selectedClip);
